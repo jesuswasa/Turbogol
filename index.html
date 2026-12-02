@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>TurboGol Online</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#071b25;color:#fff;font-family:system-ui;touch-action:none}#app{min-height:100dvh;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px}header,.bar{width:min(96vw,960px);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}h1{margin:0;color:#7cf7ce;font-size:23px}#score{font-weight:900;background:#143746;padding:8px 14px;border-radius:20px}#lobby{width:min(96vw,960px);background:#12313d;padding:12px;border-radius:14px;display:grid;gap:8px}input{min-width:0;padding:11px;border-radius:8px;border:1px solid #5c8793;background:#071e28;color:white;font-size:15px}button{border:1px solid #6b9ba8;background:#194657;color:white;border-radius:11px;padding:10px;font-weight:800;font-size:15px;touch-action:none}button.primary{background:#087e68}#status{font-size:13px;color:#a8e8d8}canvas{width:min(96vw,960px);aspect-ratio:16/9;max-height:58dvh;border:3px solid #9de8d1;border-radius:12px;background:#168451;touch-action:none}.controls{width:min(96vw,960px);display:flex;justify-content:space-between;align-items:center}.pad{display:grid;grid-template-columns:repeat(3,48px);grid-template-rows:repeat(2,42px);gap:4px}.pad button{padding:3px}.empty{visibility:hidden}#boost,#jump{height:72px;width:72px;border-radius:50%}#boost{background:#a85c19;border:3px solid #ffcf77}#jump{background:#2469a5;border:3px solid #9bd5ff}small{opacity:.75;text-align:center}
+</style></head><body><main id="app">
+<header><h1>⚡ TURBOGOL ONLINE</h1><div id="score">AZUL 0 — 0 ROJO</div></header>
+<section id="lobby">
+ <strong>🎮 Elige cómo jugar</strong>
+ <div class="bar"><button class="primary" id="botPlay">Jugar contra bot</button><select id="difficulty" style="flex:1;min-width:130px;padding:10px;border-radius:8px;background:#071e28;color:white"><option value="easy">Fácil</option><option value="normal" selected>Normal</option><option value="hard">Difícil</option></select></div>
+ <strong>🌐 O juega con un amigo desde otro móvil</strong>
+ <input id="server" placeholder="Servidor WebSocket (wss://tu-servidor)" value="ws://localhost:8080">
+ <div class="bar"><button class="primary" id="create">Crear sala</button><input id="room" maxlength="6" placeholder="Código de sala" style="flex:1;text-transform:uppercase"><button id="join">Unirse</button></div>
+ <div id="status">Introduce la dirección de tu servidor y crea una sala o únete con un código.</div>
+ <div id="padStatus" style="font-size:13px;color:#b8d8ff">🎮 Mando: buscando… Conecta tu DualSense por Bluetooth y pulsa un botón.</div>
+</section>
+<canvas id="game" width="960" height="540"></canvas>
+<div class="controls"><div class="pad">
+<button class="empty"></button><button data-key="up">▲</button><button class="empty"></button>
+<button data-key="left">◀</button><button data-key="down">▼</button><button data-key="right">▶</button></div>
+<div style="display:flex;gap:8px"><button id="jump" data-key="jump">SALTAR<br>⬆</button><button id="boost" data-key="boost">TURBO<br>⚡</button></div></div>
+<small>Controles táctiles, teclado o mando PS5: stick izquierdo / R2 acelerar / L2 frenar / ✕ saltar / □ turbo / Options pausa.</small>
+</main>
+<script>
+(()=>{
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d'),W=960,H=540;
+const $=id=>document.getElementById(id),keys={},gpKeys={},roomInput=$('room'),status=$('status');
+let ws=null,room='',player=0,online=false,botMode=false,botDifficulty='normal',other=null,seq=0,lastSent=0,score=[0,0],time=90,ended=false,last=0,paused=false,gamepadIndex=null,startWasDown=false,jumpWasDown=false;
+const car={x:230,y:270,vx:0,vy:0,a:0,z:0,vz:0}, rival={x:730,y:270,vx:0,vy:0,a:Math.PI,z:0};
+const ball={x:480,y:270,vx:0,vy:0,r:18};
+function setStatus(s){status.textContent=s}
+function connect(action,code=''){
+ botMode=false; if(ws)ws.close(); room=code; player=action==='create'?0:1; other=null;
+ const url=$('server').value.trim(); if(!/^wss?:\/\//.test(url)){setStatus('La dirección debe empezar por ws:// o wss://');return}
+ setStatus('Conectando al servidor…');
+ try{ws=new WebSocket(url)}catch(e){setStatus('No se pudo abrir la conexión.');return}
+ ws.onopen=()=>ws.send(JSON.stringify({type:action,room}));
+ ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}
+  if(m.type==='joined'){room=m.room;roomInput.value=room;online=true;setStatus(`Conectado · Sala ${room} · ${player===0?'Jugador azul':'Jugador rojo'}. Comparte el código.`)}
+  if(m.type==='waiting')setStatus(`Sala ${m.room} creada. Esperando al segundo jugador…`);
+  if(m.type==='peer'){other=m.state; if(m.state&&m.state.ball){ball.x=m.state.ball.x;ball.y=m.state.ball.y;ball.vx=m.state.ball.vx;ball.vy=m.state.ball.vy}}
+  if(m.type==='state'&&player===0){other=m.state}
+  if(m.type==='sync'&&player===1){other=m.state; if(m.state.ball){ball.x=m.state.ball.x;ball.y=m.state.ball.y;ball.vx=m.state.ball.vx;ball.vy=m.state.ball.vy}score=m.score||score;time=m.time||time}
+  if(m.type==='score'){score=m.score;time=m.time;updateScore()}
+  if(m.type==='error')setStatus('Error: '+m.message);
+  if(m.type==='left'){other=null;setStatus('El otro jugador se ha desconectado.')}
+ };
+ ws.onclose=()=>{online=false;setStatus('Desconectado del servidor. Puedes seguir practicando en local.')};
+ ws.onerror=()=>setStatus('No se pudo conectar. Comprueba el servidor y su dirección.');
+}
+$('botPlay').onclick=()=>{if(ws){ws.close();ws=null}online=false;other=null;botMode=true;player=0;botDifficulty=$('difficulty').value;score=[0,0];reset();setStatus(`Modo contra bot · Dificultad: ${$('difficulty').selectedOptions[0].text}. ¡A jugar!`)};
+$('create').onclick=()=>connect('create');
+$('join').onclick=()=>{const code=roomInput.value.trim().toUpperCase();if(code.length<4){setStatus('Escribe un código de sala válido.');return}connect('join',code)};
+function updateScore(){$('score').textContent=`AZUL ${score[0]} — ${score[1]} ROJO`}
+function reset(){car.x=player===1?730:230;car.y=270;car.vx=car.vy=0;car.a=player===1?Math.PI:0;car.z=car.vz=0;rival.x=730;rival.y=270;rival.vx=rival.vy=0;rival.a=Math.PI;ball.x=480;ball.y=270;ball.vx=ball.vy=0;time=90;ended=false}
+function physics(dt){
+ if(ended||paused)return;
+ if(botMode){
+  const level={easy:{speed:150,turn:2.0,react:0.72},normal:{speed:220,turn:2.8,react:0.9},hard:{speed:290,turn:3.5,react:1}}[botDifficulty];
+  // El bot intenta colocarse detrás del balón para empujarlo hacia la portería azul.
+  const tx=Math.min(900,ball.x+62),ty=ball.y;const desired=Math.atan2(ty-rival.y,tx-rival.x);let diff=Math.atan2(Math.sin(desired-rival.a),Math.cos(desired-rival.a));
+  rival.a+=Math.max(-level.turn*dt,Math.min(level.turn*dt,diff*level.react));
+  rival.vx+=Math.cos(rival.a)*level.speed*dt;rival.vy+=Math.sin(rival.a)*level.speed*dt;
+  const bs=Math.hypot(rival.vx,rival.vy);if(bs>level.speed){rival.vx*=level.speed/bs;rival.vy*=level.speed/bs}
+  rival.vx*=Math.pow(.982,dt*60);rival.vy*=Math.pow(.982,dt*60);rival.x+=rival.vx*dt;rival.y+=rival.vy*dt;
+  rival.x=Math.max(55,Math.min(905,rival.x));rival.y=Math.max(55,Math.min(485,rival.y));
+ }
+ const turn=((keys.left||gpKeys.left)?-1:0)+((keys.right||gpKeys.right)?1:0);car.a+=turn*3*dt;
+ if(keys.jump&&car.z===0){car.vz=510;keys.jump=false}
+ car.z=Math.max(0,car.z+car.vz*dt);car.vz-=1250*dt;if(car.z===0){car.vz=0}
+ const boosting=keys.boost||gpKeys.boost,forward=keys.up||gpKeys.up,backward=keys.down||gpKeys.down;
+ const accel=boosting?560:330,max=boosting?420:290;
+ if(forward){car.vx+=Math.cos(car.a)*accel*dt;car.vy+=Math.sin(car.a)*accel*dt}
+ if(backward){car.vx-=Math.cos(car.a)*accel*.6*dt;car.vy-=Math.sin(car.a)*accel*.6*dt}
+ let sp=Math.hypot(car.vx,car.vy);if(sp>max){car.vx*=max/sp;car.vy*=max/sp}
+ car.vx*=Math.pow(.985,dt*60);car.vy*=Math.pow(.985,dt*60);car.x+=car.vx*dt;car.y+=car.vy*dt;
+ if(car.x<55){car.x=55;car.vx=Math.abs(car.vx)*.5}if(car.x>905){car.x=905;car.vx=-Math.abs(car.vx)*.5}
+ if(car.y<55){car.y=55;car.vy=Math.abs(car.vy)*.5}if(car.y>485){car.y=485;car.vy=-Math.abs(car.vy)*.5}
+ if(player===0||!online){
+  ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;ball.vx*=Math.pow(.994,dt*60);ball.vy*=Math.pow(.994,dt*60);
+  if(ball.y<43+ball.r){ball.y=43+ball.r;ball.vy=Math.abs(ball.vy)*.8}if(ball.y>497-ball.r){ball.y=497-ball.r;ball.vy=-Math.abs(ball.vy)*.8}
+  if((ball.x<32+ball.r||ball.x>928-ball.r)&&(ball.y<190||ball.y>350)){ball.x=Math.max(50,Math.min(910,ball.x));ball.vx*=-.8}
+  if(ball.x<22&&ball.y>190&&ball.y<350){score[1]++;goal()}
+  if(ball.x>938&&ball.y>190&&ball.y<350){score[0]++;goal()}
+  const dx=ball.x-car.x,dy=ball.y-car.y,d=Math.hypot(dx,dy),min=42;
+  if(d<min&&car.z<55){let nx=dx/(d||1),ny=dy/(d||1),imp=Math.max(0,car.vx*nx+car.vy*ny)+110+(car.vz>0?Math.min(car.vz*.55,250):0);ball.x=car.x+nx*min;ball.y=car.y+ny*min;ball.vx+=nx*imp*1.35;ball.vy+=ny*imp*1.35}
+  if(botMode){const dx2=ball.x-rival.x,dy2=ball.y-rival.y,d2=Math.hypot(dx2,dy2);if(d2<42){let nx=dx2/(d2||1),ny=dy2/(d2||1);ball.x=rival.x+nx*42;ball.y=rival.y+ny*42;ball.vx+=nx*(botDifficulty==='easy'?145:botDifficulty==='hard'?285:210);ball.vy+=ny*(botDifficulty==='easy'?145:botDifficulty==='hard'?285:210)}}
+  if(online&&other&&other.car){const o=other.car,dx2=ball.x-o.x,dy2=ball.y-o.y,d2=Math.hypot(dx2,dy2);if(d2<42){let nx=dx2/(d2||1),ny=dy2/(d2||1);ball.x=o.x+nx*42;ball.y=o.y+ny*42;ball.vx+=nx*180;ball.vy+=ny*180}}
+  time-=dt;if(time<=0){time=90;score=[0,0];reset()}
+ }
+ updateScore();
+}
+function goal(){updateScore();reset();if(online&&ws?.readyState===1)ws.send(JSON.stringify({type:'score',room,score,time:90}))}
+function sendState(ts){if(online&&ws?.readyState===1&&ts-lastSent>45){lastSent=ts;const state={car:{x:car.x,y:car.y,a:car.a,vx:car.vx,vy:car.vy},ball:{x:ball.x,y:ball.y,vx:ball.vx,vy:ball.vy}};ws.send(JSON.stringify({type:'state',room,state,score,time}))}}
+function draw(){
+ ctx.clearRect(0,0,W,H);ctx.fillStyle='#168451';ctx.fillRect(0,0,W,H);ctx.strokeStyle='rgba(255,255,255,.55)';ctx.lineWidth=4;ctx.strokeRect(25,25,910,490);ctx.beginPath();ctx.moveTo(480,25);ctx.lineTo(480,515);ctx.arc(480,270,78,Math.PI/2,-Math.PI/2);ctx.stroke();ctx.strokeRect(0,190,90,160);ctx.strokeRect(870,190,90,160);
+ function drawCar(o,color){ctx.save();ctx.translate(o.x,o.y-(o.z||0)*.55);ctx.rotate(o.a);ctx.fillStyle='#10212a';ctx.fillRect(-28,-20,56,40);ctx.fillStyle=color;ctx.fillRect(-25,-17,50,34);ctx.fillStyle='#c9f3ff';ctx.fillRect(0,-12,16,24);ctx.restore()}
+ drawCar(car,player===1?'#ff5252':'#28b9ff');
+ if(online&&other?.car)drawCar(other.car,player===1?'#28b9ff':'#ff5252');
+ if(botMode)drawCar(rival,'#ff5252');
+ ctx.beginPath();ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);ctx.fillStyle='white';ctx.fill();ctx.strokeStyle='#263746';ctx.lineWidth=3;ctx.stroke();
+ ctx.fillStyle='white';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText(`${Math.ceil(time)}s`,480,505);
+ if(paused){ctx.fillStyle='rgba(0,0,0,.58)';ctx.fillRect(0,0,W,H);ctx.fillStyle='white';ctx.font='bold 46px system-ui';ctx.fillText('PAUSA',480,260);ctx.font='20px system-ui';ctx.fillText('Pulsa Options o START para continuar',480,300)}
+}
+function updateGamepad(){
+ if(!navigator.getGamepads)return;
+ const pads=navigator.getGamepads();let gp=gamepadIndex!==null?pads[gamepadIndex]:null;
+ if(!gp){gp=Array.from(pads).find(Boolean)||null;if(gp)gamepadIndex=gp.index}
+ if(!gp){$('padStatus').textContent='🎮 Mando: no detectado. Conecta el DualSense por Bluetooth y pulsa un botón.';return}
+ $('padStatus').textContent=`🎮 Mando conectado: ${gp.id.includes('DualSense')?'PS5 DualSense':gp.id} · Stick izquierdo, R2, L2, ✕ y □`;
+ const axis=(v)=>Math.abs(v)>.16?v:0;
+ const lx=axis(gp.axes[0]||0),ly=axis(gp.axes[1]||0);
+ const pressed=i=>!!gp.buttons[i]?.pressed;
+ const value=i=>gp.buttons[i]?.value||0;
+ // En el mapeo estándar, R2/L2 son 7/6; ✕ es 0 y □ es 2.
+ gpKeys.left=lx<-.16;gpKeys.right=lx>.16;
+ gpKeys.up=ly<-.16||value(7)>.18;gpKeys.down=ly>.16||value(6)>.18;
+ gpKeys.jump=pressed(0);gpKeys.boost=pressed(2);
+ const start=pressed(9);if(start&&!startWasDown)paused=!paused;startWasDown=start;
+ }
+ window.addEventListener('gamepadconnected',e=>{gamepadIndex=e.gamepad.index;$('padStatus').textContent='🎮 DualSense conectado. ¡A jugar!'});
+ window.addEventListener('gamepaddisconnected',e=>{if(gamepadIndex===e.gamepad.index)gamepadIndex=null;$('padStatus').textContent='🎮 Mando desconectado.'});
+ function loop(ts){const dt=Math.min((ts-last)/1000||0,.03);last=ts;updateGamepad();physics(dt);sendState(ts);draw();requestAnimationFrame(loop)}
+document.querySelectorAll('[data-key]').forEach(b=>{let k=b.dataset.key;b.addEventListener('pointerdown',e=>{e.preventDefault();keys[k]=true;b.setPointerCapture?.(e.pointerId)});['pointerup','pointercancel','lostpointercapture'].forEach(ev=>b.addEventListener(ev,()=>keys[k]=false))});
+const map={ArrowUp:'up',w:'up',ArrowDown:'down',s:'down',ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right',' ':'boost',x:'jump'};
+onkeydown=e=>{if(map[e.key]){keys[map[e.key]]=true;e.preventDefault()}};onkeyup=e=>{if(map[e.key])keys[map[e.key]]=false};
+reset();requestAnimationFrame(loop);
+})();
+</script></body></html>
